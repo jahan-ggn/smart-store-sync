@@ -19,7 +19,7 @@ import { parseEnv } from "node:util";
 const slugPattern = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const domainPattern = /^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z0-9]+$/;
 const usage =
-  "Usage: node scripts/setup-merchant.mjs [<slug> <store.myshopify.com> <app-hostname> <client-id>]";
+  "Usage: node scripts/setup-merchant.mjs [<slug> <store.myshopify.com> <app-hostname> <client-id> [<app-name>]]";
 
 async function promptForMerchant() {
   const prompt = createInterface({
@@ -28,10 +28,14 @@ async function promptForMerchant() {
   });
   try {
     const merchant = await prompt.question("Merchant folder name: ");
+    const appName = await prompt.question("Shopify app name: ");
     const shop = await prompt.question("Shopify store domain: ");
     const hostname = await prompt.question("App hostname: ");
     const clientId = await prompt.question("Shopify Client ID: ");
-    return [merchant, shop, hostname, clientId].map((value) => value.trim());
+
+    return [merchant, shop, hostname, clientId, appName].map((value) =>
+      value.trim(),
+    );
   } finally {
     prompt.close();
   }
@@ -112,10 +116,14 @@ function envLine([key, value]) {
 async function main() {
   const args = process.argv.slice(2);
   const interactive = args.length === 0 && process.stdin.isTTY;
-  if (!interactive && args.length !== 4) throw new Error(usage);
-  const [merchant, shop, hostname, clientId] = interactive
+  if (!interactive && args.length !== 4 && args.length !== 5) {
+    throw new Error(usage);
+  }
+
+  const [merchant, shop, hostname, clientId, appName] = interactive
     ? await promptForMerchant()
     : args;
+
   if (
     !slugPattern.test(merchant ?? "") ||
     merchant.length > 40 ||
@@ -127,6 +135,11 @@ async function main() {
     throw new Error(
       `Enter a lowercase merchant slug, a myshopify.com domain, a hostname without https://, and a 32-character hexadecimal Client ID.\n${usage}`,
     );
+  }
+
+  const name = appName?.trim() || `Smart Store Sync - ${merchant}`;
+  if (/[\r\n]/.test(name)) {
+    throw new Error("Shopify app name must be a single line.");
   }
 
   process.chdir(fileURLToPath(new URL("../", import.meta.url)));
@@ -162,7 +175,7 @@ async function main() {
     let toml = readFileSync("shopify.app.toml", "utf8");
     for (const [key, value] of Object.entries({
       client_id: clientId,
-      name: "Smart Store Sync",
+      name,
       handle: `smart-store-sync-${clientId.slice(0, 8).toLowerCase()}`,
       application_url: url,
       redirect_urls: [`${url}/auth/callback`],
