@@ -23,6 +23,7 @@ const certificatePath = join(certificateDirectory, "fullchain.pem");
 const keyPath = join(certificateDirectory, "privkey.pem");
 const managed = "# Managed by scripts/deploy-merchant.mjs\n";
 const importPath = "/api/source/imports";
+const cartpeApi = "http://127.0.0.1:8000/api";
 
 function run(command, args, options = {}) {
   return execFileSync(command, args, {
@@ -98,8 +99,7 @@ function installRoute(path, host, config) {
   }
 }
 
-async function waitForApp(port) {
-  const url = `http://127.0.0.1:${port}${importPath}`;
+async function waitForApp(url) {
   for (let attempt = 0; attempt < 30; attempt++) {
     const response = await fetch(url, {
       redirect: "manual",
@@ -112,17 +112,147 @@ async function waitForApp(port) {
   throw new Error(`The merchant app never returned HTTP 405 at ${url}.`);
 }
 
+function activationSettings(
+  folder,
+  merchant,
+  subscriptionId,
+  envText,
+  settings,
+) {
+  const shop = envText.match(
+    /^# Shopify store: ([a-z0-9][a-z0-9-]*\.myshopify\.com)[ \t\r]*$/m,
+  )?.[1];
+  if (!shop)
+    throw new Error("Missing Shopify store in the generated merchant .env.");
+  const secret = settings.SOURCE_WEBHOOK_SECRET;
+  if (!/^[a-f0-9]{64}$/.test(secret ?? "")) {
+    throw new Error(
+      "SOURCE_WEBHOOK_SECRET must contain 64 lowercase hexadecimal characters.",
+    );
+  }
+
+  const tokenFile = join(folder, ".env.shopify-cli");
+  const { SHOPIFY_APP_AUTOMATION_TOKEN: token } = parseEnv(
+    readFileSync(tokenFile, "utf8"),
+  );
+  if (!token)
+    throw new Error(`Set SHOPIFY_APP_AUTOMATION_TOKEN in ${tokenFile}.`);
+
+  const cartpeEnvFile = process.env.CARTPE_ENV_FILE || "/root/cartpe-sync/.env";
+  const cartpe = parseEnv(readFileSync(cartpeEnvFile, "utf8"));
+  if (!cartpe.ADMIN_API_KEY || !cartpe.SHOPIFY_DELIVERY_ROUTES_FILE) {
+    throw new Error(
+      `Set ADMIN_API_KEY and SHOPIFY_DELIVERY_ROUTES_FILE in ${cartpeEnvFile}.`,
+    );
+  }
+
+  const config = readFileSync(
+    join(folder, `shopify.app.${merchant}.toml`),
+    "utf8",
+  );
+  const clientId = config.match(
+    /^client_id[ \t]*=[ \t]*"([^"]+)"[ \t\r]*$/m,
+  )?.[1];
+  const appUrl = config.match(
+    /^application_url[ \t]*=[ \t]*"([^"]+)"[ \t\r]*$/m,
+  )?.[1];
+  const redirects = config.match(
+    /^redirect_urls[ \t]*=[ \t]*(\[[^\r\n]*\])[ \t\r]*$/m,
+  )?.[1];
+  if (
+    !/^[a-f0-9]{32}$/i.test(clientId ?? "") ||
+    clientId !== settings.SHOPIFY_API_KEY ||
+    appUrl !== settings.SHOPIFY_APP_URL ||
+    !redirects?.includes(JSON.stringify(`${appUrl}/auth/callback`))
+  ) {
+    throw new Error(
+      "Check the Shopify TOML client ID, hosted app URL, and /auth/callback redirect against the merchant .env.",
+    );
+  }
+  run("shopify", ["version"]);
+
+  return {
+    subscriptionId,
+    shop,
+    config,
+    token,
+    secret,
+    apiKey: cartpe.ADMIN_API_KEY,
+    endpoint: `${appUrl}${importPath}`,
+  };
+}
+
+async function activateMerchant(merchant, activation) {
+  await waitForApp(activation.endpoint);
+
+  const configName = `release-${merchant}`;
+  const staged = join(root, `shopify.app.${configName}.toml`);
+  writeFileSync(staged, activation.config, { flag: "wx", mode: 0o600 });
+  try {
+    run(
+      "shopify",
+      [
+        "app",
+        "deploy",
+        "--config",
+        configName,
+        "--allow-updates",
+        "--no-input",
+      ],
+      {
+        env: { ...process.env, SHOPIFY_APP_AUTOMATION_TOKEN: activation.token },
+      },
+    );
+  } finally {
+    unlinkSync(staged);
+  }
+
+  console.log(`Released Shopify configuration for ${activation.shop}.`);
+  const response = await fetch(
+    `${cartpeApi}/subscriptions/${activation.subscriptionId}/shopify-delivery`,
+    {
+      method: "PUT",
+      headers: {
+        "Content-Type": "application/json",
+        "api-key": activation.apiKey,
+      },
+      body: JSON.stringify({
+        buyer_domain: `https://${activation.shop}`,
+        endpoint: activation.endpoint,
+        signing_secret: activation.secret,
+      }),
+      redirect: "error",
+      signal: AbortSignal.timeout(10000),
+    },
+  );
+  await response.body?.cancel();
+  if (!response.ok) {
+    throw new Error(
+      `Cartpe could not register subscription ${activation.subscriptionId} for ${activation.shop} (HTTP ${response.status}).`,
+    );
+  }
+  console.log(
+    `Registered Cartpe delivery for subscription ${activation.subscriptionId}.`,
+  );
+}
+
 async function main() {
-  const [merchant, ...extra] = process.argv.slice(2);
+  const [merchant, flag, subscriptionId, ...extra] = process.argv.slice(2);
   if (
     extra.length ||
     !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(merchant ?? "") ||
-    merchant.length > 40
+    merchant.length > 40 ||
+    (flag !== undefined &&
+      (flag !== "--activate" || !/^[1-9]\d*$/.test(subscriptionId ?? "")))
   ) {
-    throw new Error("Usage: node scripts/deploy-merchant.mjs <merchant-slug>");
+    throw new Error(
+      "Usage: node scripts/deploy-merchant.mjs <merchant-slug> [--activate <cartpe-subscription-id>]",
+    );
   }
-  const envFile = join(root, "merchants", merchant, ".env");
-  const settings = parseEnv(readFileSync(envFile, "utf8"));
+  const folder = join(root, "merchants", merchant);
+  const envFile = join(folder, ".env");
+  const envText = readFileSync(envFile, "utf8");
+  const settings = parseEnv(envText);
   const host = `${merchant}.${domain}`;
   const port = Number(settings.SSS_HOST_PORT);
   if (settings.SHOPIFY_APP_URL !== `https://${host}`) {
@@ -152,6 +282,10 @@ async function main() {
     );
   }
 
+  const activation =
+    flag === "--activate"
+      ? activationSettings(folder, merchant, subscriptionId, envText, settings)
+      : null;
   const project = `smart-store-sync-${merchant}`;
   const base = ["compose", "--env-file", envFile, "-p", project];
   const env = {
@@ -163,7 +297,7 @@ async function main() {
   };
   run("docker", [...base, "config", "--quiet"], { env });
   run("docker", [...base, "up", "-d", "--no-build"], { env });
-  await waitForApp(port);
+  await waitForApp(`http://127.0.0.1:${port}${importPath}`);
   installRoute(
     join(nginxDirectory, `${project}.conf`),
     host,
@@ -172,6 +306,7 @@ async function main() {
   run("docker", [...base, "ps", "-a"], { env });
   console.log(`Deployed https://${host} → 127.0.0.1:${port}.`);
   console.log(`Cartpe delivery endpoint: https://${host}${importPath}`);
+  if (activation) await activateMerchant(merchant, activation);
 }
 
 main().catch((error) => {
