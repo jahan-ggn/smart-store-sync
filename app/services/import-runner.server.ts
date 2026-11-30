@@ -13,7 +13,10 @@ export async function runImportStages(
   jobId: string,
   all = false,
   locationId?: string,
-  imageGroupLimit = 1,
+  {
+    groups = 1,
+    imageGroups = groups,
+  }: { groups?: number; imageGroups?: number } = {},
 ) {
   checkImportShop(shop);
   const job = await db.importJob.findFirstOrThrow({
@@ -30,13 +33,14 @@ export async function runImportStages(
     if (!process.env[name])
       throw new Error(`Set ${name} in the server environment first.`);
   const admin = createImportAdmin(shop);
-  const publish = () => runPublishingImport(shop, jobId, admin, all ? 0 : 1);
+  const groupLimit = all ? 0 : groups;
+  const publish = () => runPublishingImport(shop, jobId, admin, groupLimit);
   const images = async () => {
     const progress = await runImageImport(
       shop,
       jobId,
       admin,
-      all ? 0 : imageGroupLimit,
+      all ? 0 : imageGroups,
     );
     return all && progress.status === "images_synced" ? publish() : progress;
   };
@@ -45,7 +49,7 @@ export async function runImportStages(
       shop,
       jobId,
       admin,
-      all ? 0 : 1,
+      groupLimit,
       locationId,
     );
     return all && progress.status === "inventory_synced" ? images() : progress;
@@ -66,6 +70,6 @@ export async function runImportStages(
     )
   )
     return inventory();
-  const progress = await runProductImport(shop, jobId, admin, all ? 0 : 1);
+  const progress = await runProductImport(shop, jobId, admin, groupLimit);
   return all && progress.status === "products_synced" ? inventory() : progress;
 }

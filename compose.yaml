@@ -3,7 +3,7 @@ name: smart-store-sync
 x-app: &app
   image: smart-store-sync:local
   build: .
-  env_file: .env.production
+  env_file: "${SSS_ENV_FILE:?Set SSS_ENV_FILE for this deployment}"
   environment:
     NODE_ENV: production
     DATABASE_URL: file:/app/storage/db/production.sqlite
@@ -31,7 +31,7 @@ services:
       migrate:
         condition: service_completed_successfully
     ports:
-      - "127.0.0.1:3001:3000"
+      - "127.0.0.1:${SSS_HOST_PORT:-3001}:3000"
     command: ["npm", "run", "start"]
 
   worker:
@@ -44,6 +44,6 @@ services:
 
 volumes:
   database:
-    name: smart-store-sync-database
+    name: "${SSS_DATABASE_VOLUME:-${COMPOSE_PROJECT_NAME}-database}"
   imports:
-    name: smart-store-sync-imports
+    name: "${SSS_IMPORTS_VOLUME:-${COMPOSE_PROJECT_NAME}-imports}"

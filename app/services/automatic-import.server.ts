@@ -93,6 +93,7 @@ export async function runNextAutomaticImport() {
     if (!recovered.count) return true;
   }
   try {
+    const startedAt = performance.now();
     const subscription = await requireSourceSubscription(job.shop);
     const snapshot = JSON.parse(job.ruleSnapshotJson) as {
       sourceStoreIds?: number[];
@@ -106,8 +107,16 @@ export async function runNextAutomaticImport() {
         "The subscribed source stores changed. Send a fresh CSV for the current selection.",
         403,
       );
-    // Prepare up to 250 image products, with checkpoints every 25, then yield.
-    console.table(await runImportStages(job.shop, job.id, false, undefined, 10));
+    // Reuse each stage's setup across several batches. Each batch still saves
+    // its own checkpoint before the worker advances.
+    const progress = await runImportStages(job.shop, job.id, false, undefined, {
+      groups: 5,
+      imageGroups: 10,
+    });
+    console.table({
+      ...progress,
+      passSeconds: Number(((performance.now() - startedAt) / 1000).toFixed(1)),
+    });
     await db.importJob.updateMany({
       where: { id: job.id, workerToken: null },
       data: { automaticFailures: 0, nextAttemptAt: null },

@@ -96,7 +96,7 @@ function sameIds(a: string[], b: string[]) {
 }
 
 export function createImageImporter(admin: Admin) {
-  const api = createRequester(admin);
+  const api = createRequester(admin, true);
   const knownFiles = new Map<string, File>();
   const downloadRetries = new Map<string, number>();
   const request: typeof api.request = (
@@ -217,8 +217,8 @@ export function createImageImporter(admin: Admin) {
           (files.get(name)!.fileStatus === "FAILED" ||
             files.get(name)!.status === "FAILED")),
     );
-    // Check only files that would need an upload. Cancel the GET body after
-    // headers: Shopify still downloads the actual image directly from the CDN.
+    // Check only files that would need an upload. These checks go to the source
+    // CDN, while Shopify still downloads the actual image directly.
     const uploadable = new Set<string>();
     let nextCheck = 0;
     const checkNext = async () => {
@@ -272,7 +272,7 @@ export function createImageImporter(admin: Admin) {
       }
     };
     await Promise.all(
-      Array.from({ length: Math.min(3, missing.length) }, checkNext),
+      Array.from({ length: Math.min(6, missing.length) }, checkNext),
     );
     const uploads = missing.filter((name) => uploadable.has(name));
     for (let offset = 0; offset < uploads.length; offset += 250) {

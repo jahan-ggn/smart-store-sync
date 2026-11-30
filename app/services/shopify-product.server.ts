@@ -113,7 +113,7 @@ const JOIN_COLLECTIONS = `#graphql
   }
 `;
 
-export function createRequester(admin: Admin) {
+export function createRequester(admin: Admin, logSlowRequests = false) {
   let available: number | undefined;
   let maximum = 0;
   let restoreRate = 0;
@@ -194,12 +194,23 @@ export function createRequester(admin: Admin) {
     estimate = 20,
     beforeRequest: () => void = () => {},
   ): Promise<T> {
+    const operation = logSlowRequests
+      ? /\b(?:query|mutation)\s+(\w+)/.exec(query)?.[1] ?? "GraphQL"
+      : undefined;
+    function logSlow(phase: string, startedAt: number) {
+      const elapsed = performance.now() - startedAt;
+      if (operation && elapsed >= 5000)
+        console.warn(`Shopify ${operation}: ${phase} took ${(elapsed / 1000).toFixed(1)}s.`);
+    }
     for (let attempt = 0; attempt < 4; attempt++) {
+      const budgetStartedAt = performance.now();
       const reserved = await reserve(knownCosts.get(query) ?? estimate);
+      logSlow("waiting for API budget", budgetStartedAt);
       let throttled = false;
       let retryAfter = 0;
       beforeRequest();
       requests++;
+      const requestStartedAt = performance.now();
       try {
         const response = await admin.graphql(query, {
           variables,
@@ -240,12 +251,16 @@ export function createRequester(admin: Admin) {
         if (typeof cost?.requestedQueryCost === "number")
           knownCosts.set(query, cost.requestedQueryCost);
         retryAfter = failure?.response?.retryAfter ?? 0;
+      } finally {
+        logSlow("request and response", requestStartedAt);
       }
       if (attempt === 3)
         throw new Error(
           "Shopify is still throttling this import. Resume it later.",
         );
+      const retryStartedAt = performance.now();
       await delay(Math.max(1000 * 2 ** attempt, retryAfter * 1000));
+      logSlow("throttle retry delay", retryStartedAt);
     }
     throw new Error("Shopify request did not complete.");
   }
@@ -283,10 +298,21 @@ function sourceIdentifier(payload: PreparedProduct) {
   };
 }
 
-export function createProductImporter(admin: Admin, concurrency = 3) {
-  if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > 3)
-    throw new Error("Importer concurrency must be between 1 and 3.");
-  const api = createRequester(admin);
+const MAX_PRODUCT_SYNC_CONCURRENCY = 5;
+
+export function createProductImporter(
+  admin: Admin,
+  concurrency = MAX_PRODUCT_SYNC_CONCURRENCY,
+) {
+  if (
+    !Number.isInteger(concurrency) ||
+    concurrency < 1 ||
+    concurrency > MAX_PRODUCT_SYNC_CONCURRENCY
+  )
+    throw new Error(
+      `Importer concurrency must be between 1 and ${MAX_PRODUCT_SYNC_CONCURRENCY}.`,
+    );
+  const api = createRequester(admin, true);
   const checkedCollections = new Set<string>();
   async function missingCollections(
     id: string,

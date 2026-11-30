@@ -157,6 +157,8 @@ export async function runImageImport(
     let window: { product: SourceProduct; row: number }[] = [];
     const flushWindow = async () => {
       if (!window.length) return;
+      const startedAt = performance.now();
+      const requestsBefore = importer.requestCount;
       for (let attempt = 1; attempt <= 3; attempt++) {
         try {
           await importer.prepareGroup(
@@ -173,7 +175,9 @@ export async function runImageImport(
         }
       }
       console.log(
-        `Image preparation: ${window.length} products checked ahead.`,
+        `Image preparation: ${window.length} products checked ahead. ` +
+          `Window: ${((performance.now() - startedAt) / 1000).toFixed(1)}s, ` +
+          `${importer.requestCount - requestsBefore} API requests.`,
       );
       for (
         let offset = 0;

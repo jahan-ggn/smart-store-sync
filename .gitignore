@@ -32,3 +32,6 @@ database.sqlite
 /var/imports/
 
 tests
+
+/merchants/
+/shopify.app.*.toml
